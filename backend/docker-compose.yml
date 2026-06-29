@@ -1,0 +1,43 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: bird_postgres
+    environment:
+      POSTGRES_USER: debayan
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: bird
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U debayan -d bird"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  auth-service:
+    build:
+      context: .
+      dockerfile: auth-service/Dockerfile
+    container_name: bird_auth_service
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/bird
+      - SPRING_DATASOURCE_USERNAME=debayan
+      - SPRING_DATASOURCE_PASSWORD=password
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-mock-google-client-id}
+      # You can mount these via docker secrets or volumes, currently using generated keys
+      - JWT_PRIVATE_KEY_PATH=/app/keys/private.pem
+      - JWT_PUBLIC_KEY_PATH=/app/keys/public.pem
+    volumes:
+      - ./auth-service/keys:/app/keys:ro
+    ports:
+      - "8081:8081"
+
+volumes:
+  postgres_data:

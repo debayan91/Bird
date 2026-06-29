@@ -1,0 +1,25 @@
+spring:
+  application:
+    name: auth-service-test
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/bird_test}
+    driver-class-name: ${SPRING_DATASOURCE_DRIVER_CLASS_NAME:org.postgresql.Driver}
+    username: ${SPRING_DATASOURCE_USERNAME:debayan}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
+  jpa:
+    database-platform: ${SPRING_JPA_DATABASE_PLATFORM:org.hibernate.dialect.PostgreSQLDialect}
+    hibernate:
+      ddl-auto: ${SPRING_JPA_HIBERNATE_DDL_AUTO:create-drop}
+    show-sql: false
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: false
+
+jwt:
+  private-key-path: "keys/private.pem"
+  private-key-content: ""
+  public-key-path: "keys/public.pem"
+  public-key-content: ""
+  expiration-ms: 900000
+  refresh-expiration-ms: 604800000

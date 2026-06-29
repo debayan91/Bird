@@ -1,5 +1,41 @@
 spring:
   application:
     name: auth-service
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/bird}
+    driver-class-name: ${SPRING_DATASOURCE_DRIVER_CLASS_NAME:org.postgresql.Driver}
+    username: ${SPRING_DATASOURCE_USERNAME:debayan}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
+  jpa:
+    database-platform: ${SPRING_JPA_DATABASE_PLATFORM:org.hibernate.dialect.PostgreSQLDialect}
+    hibernate:
+      ddl-auto: ${SPRING_JPA_HIBERNATE_DDL_AUTO:validate}
+    show-sql: false
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: false
+
 server:
   port: 8081
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: always
+
+google:
+  client-id: ${GOOGLE_CLIENT_ID:mock-google-client-id}
+
+jwt:
+  private-key-path: ${JWT_PRIVATE_KEY_PATH:keys/private.pem}
+  private-key-content: ${JWT_PRIVATE_KEY_CONTENT:}
+  public-key-path: ${JWT_PUBLIC_KEY_PATH:keys/public.pem}
+  public-key-content: ${JWT_PUBLIC_KEY_CONTENT:}
+  expiration-ms: ${JWT_EXPIRATION_MS:900000} # 15 minutes
+  refresh-expiration-ms: ${JWT_REFRESH_EXPIRATION_MS:604800000} # 7 days

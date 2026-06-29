@@ -3,6 +3,8 @@ spring:
     name: api-gateway
   cloud:
     gateway:
-      routes: []
+      server:
+        webflux:
+          routes: []
 server:
   port: 8080
