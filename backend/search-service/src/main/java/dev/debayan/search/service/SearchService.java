@@ -4,8 +4,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.debayan.search.dto.SearchModels;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.retry.Retry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 
@@ -13,7 +17,12 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * Core business logic service for search operations.
@@ -21,6 +30,8 @@ import java.util.Set;
  */
 @Service
 public class SearchService {
+
+    private static final Logger log = LoggerFactory.getLogger(SearchService.class);
 
     // =====================================================
     // Dependencies
@@ -95,11 +106,23 @@ public class SearchService {
         
         // 5. If cache hit, return immediately
         if (cachedResponse != null) {
+            log.info("Cache hit for query hash: {}", hash);
             return cachedResponse;
         }
         
-        // 6. Otherwise, delegate to a provider search method
-        SearchModels.SearchResponse response = performProviderSearch(normalizedQuery);
+        log.info("Cache miss for query hash: {}. Initiating external provider search.", hash);
+        
+        // 6. Otherwise, delegate to the primary provider with programmatic resilience
+        java.util.function.Supplier<SearchModels.SearchResponse> tavilySupplier = () -> searchWithTavily(normalizedQuery);
+        java.util.function.Supplier<SearchModels.SearchResponse> protectedSupplier = CircuitBreaker.decorateSupplier(circuitBreaker, tavilySupplier);
+        java.util.function.Supplier<SearchModels.SearchResponse> retryingSupplier = Retry.decorateSupplier(retry, protectedSupplier);
+        
+        SearchModels.SearchResponse response;
+        try {
+            response = retryingSupplier.get();
+        } catch (Exception e) {
+            response = fallbackToBrave(normalizedQuery, e);
+        }
         
         // 7. Cache successful results
         if (response != null) {
@@ -116,35 +139,31 @@ public class SearchService {
 
     /**
      * Attempts to read a serialized SearchResponse from Redis.
-     *
-     * @param cacheKey the Redis key
-     * @return the deserialized response, or null on cache miss or failure
+     * Returns null on cache miss or deserialization failure to avoid blocking the request.
      */
     private SearchModels.SearchResponse checkCache(String cacheKey) {
+        String json = readFromRedisSafe(cacheKey);
+        if (json == null) {
+            return null;
+        }
+        
         try {
-            String json = redisTemplate.opsForValue().get(cacheKey);
-            if (json == null) {
-                return null;
-            }
             return objectMapper.readValue(json, SearchModels.SearchResponse.class);
         } catch (Exception e) {
-            // Failsafe: if cache read fails, treat as a cache miss
+            log.warn("Cache deserialization failed for key {}. Reason: {}", cacheKey, e.getMessage());
             return null;
         }
     }
 
     /**
      * Saves a successful SearchResponse into Redis as JSON.
-     *
-     * @param cacheKey the Redis key
-     * @param response the response to serialize and cache
      */
     private void saveCache(String cacheKey, SearchModels.SearchResponse response) {
         try {
             String json = objectMapper.writeValueAsString(response);
-            redisTemplate.opsForValue().set(cacheKey, json, CACHE_TTL);
+            writeToRedisSafe(cacheKey, json);
         } catch (Exception e) {
-            // Failsafe: if cache write fails, just skip caching
+            log.warn("Cache serialization failed for key {}. Reason: {}", cacheKey, e.getMessage());
         }
     }
 
@@ -168,16 +187,9 @@ public class SearchService {
             return "";
         }
         
-        // Convert to lowercase
         String normalized = rawQuery.toLowerCase();
-        
-        // Remove punctuation using regex
         normalized = normalized.replaceAll("\\p{Punct}", "");
-        
-        // Remove common stop words
         normalized = removeStopWords(normalized);
-        
-        // Collapse repeated whitespace and trim
         normalized = normalized.replaceAll("\\s+", " ").trim();
         
         return normalized;
@@ -221,19 +233,178 @@ public class SearchService {
             return hexString.toString();
             
         } catch (NoSuchAlgorithmException e) {
+            log.error("Unexpected exception: SHA-256 algorithm not found", e);
             throw new IllegalStateException("SHA-256 algorithm is not available", e);
         }
     }
 
     // =====================================================
-    // Provider Search Providers (To be implemented)
+    // Tavily Search
     // =====================================================
 
     /**
-     * Placeholder method for external provider delegation.
+     * Acts as the entry point for Tavily searching.
+     * Calls the HTTP client and maps the provider-specific response into the internal SearchResponse format.
      */
-    private SearchModels.SearchResponse performProviderSearch(String query) {
-        // Left clean for later implementation
-        return null;
+    private SearchModels.SearchResponse searchWithTavily(String query) {
+        SearchModels.TavilySearchResponse tavilyResponse = executeTavilyRequest(query);
+        SearchModels.SearchResponse mappedResponse = mapTavilyResponse(tavilyResponse);
+        log.info("Successful Tavily search completed for query");
+        return mappedResponse;
+    }
+
+    /**
+     * Executes the HTTP request to the Tavily API using the RestClient.
+     * Deserializes the JSON response directly into TavilySearchResponse.
+     */
+    private SearchModels.TavilySearchResponse executeTavilyRequest(String query) {
+        return restClient.post()
+                .uri(TAVILY_API_URL)
+                .headers(buildTavilyHeaders())
+                .body(Map.of("query", query))
+                .retrieve()
+                .body(SearchModels.TavilySearchResponse.class);
+    }
+
+    /**
+     * Converts a Tavily API response into our internal standardized SearchResponse.
+     * Ignores all provider-specific fields.
+     */
+    private SearchModels.SearchResponse mapTavilyResponse(SearchModels.TavilySearchResponse tavilyResponse) {
+        if (tavilyResponse == null || tavilyResponse.results() == null) {
+            return new SearchModels.SearchResponse(Collections.emptyList());
+        }
+
+        List<SearchModels.SearchResult> mappedResults = new ArrayList<>();
+        for (SearchModels.TavilySearchResult result : tavilyResponse.results()) {
+            mappedResults.add(new SearchModels.SearchResult(
+                    result.title(),
+                    result.url(),
+                    result.content()
+            ));
+        }
+
+        return new SearchModels.SearchResponse(mappedResults);
+    }
+
+    /**
+     * Constructs the HTTP headers required by the Tavily API.
+     * Keeps all provider-specific HTTP configuration isolated.
+     */
+    private Consumer<HttpHeaders> buildTavilyHeaders() {
+        return headers -> {
+            headers.setContentType(MediaType.APPLICATION_JSON);
+            headers.setBearerAuth(tavilyApiKey);
+        };
+    }
+
+    // =====================================================
+    // Brave Search
+    // =====================================================
+
+    /**
+     * Entry point for Brave searching.
+     * Maps the provider response into the internal SearchResponse.
+     */
+    private SearchModels.SearchResponse searchWithBrave(String query) {
+        SearchModels.BraveSearchResponse braveResponse = executeBraveRequest(query);
+        SearchModels.SearchResponse mappedResponse = mapBraveResponse(braveResponse);
+        log.info("Successful Brave Search fallback completed for query");
+        return mappedResponse;
+    }
+
+    /**
+     * Builds the HTTP request and executes it using RestClient.
+     * Authenticates using the configured Brave API key.
+     */
+    private SearchModels.BraveSearchResponse executeBraveRequest(String query) {
+        return restClient.get()
+                .uri(BRAVE_API_URL + "?q={query}", query)
+                .headers(buildBraveHeaders())
+                .retrieve()
+                .body(SearchModels.BraveSearchResponse.class);
+    }
+
+    /**
+     * Converts the Brave response into the internal SearchResponse.
+     * Each result becomes a SearchResult ignoring provider-specific fields.
+     */
+    private SearchModels.SearchResponse mapBraveResponse(SearchModels.BraveSearchResponse braveResponse) {
+        if (braveResponse == null || braveResponse.web() == null || braveResponse.web().results() == null) {
+            return new SearchModels.SearchResponse(Collections.emptyList());
+        }
+
+        List<SearchModels.SearchResult> mappedResults = new ArrayList<>();
+        for (SearchModels.BraveSearchResult result : braveResponse.web().results()) {
+            mappedResults.add(new SearchModels.SearchResult(
+                    result.title(),
+                    result.url(),
+                    result.description()
+            ));
+        }
+
+        return new SearchModels.SearchResponse(mappedResults);
+    }
+
+    /**
+     * Returns the HTTP headers required by Brave Search.
+     */
+    private Consumer<HttpHeaders> buildBraveHeaders() {
+        return headers -> {
+            headers.set("Accept", "application/json");
+            headers.set("X-Subscription-Token", braveApiKey);
+        };
+    }
+
+    // =====================================================
+    // Resilience and Fallback
+    // =====================================================
+
+    /**
+     * Fallback method invoked by Resilience4j whenever Tavily fails.
+     * Logs the failure reason and delegates immediately to Brave Search.
+     *
+     * @param query the search query that failed
+     * @param t the exception thrown by the failing provider
+     * @return the SearchResponse from Brave
+     * @throws RuntimeException if both providers fail
+     */
+    private SearchModels.SearchResponse fallbackToBrave(String query, Throwable t) {
+        log.warn("Tavily search failed. Falling back to Brave Search. Reason: {}", t.getMessage());
+        try {
+            return searchWithBrave(query);
+        } catch (Exception e) {
+            log.error("Both providers failed. Brave search also threw an exception. Reason: {}", e.getMessage(), e);
+            throw new RuntimeException("No search provider is currently available.");
+        }
+    }
+    
+    // =====================================================
+    // Utility Helpers
+    // =====================================================
+
+    /**
+     * Safely reads a JSON string from Redis.
+     * Returns null instead of throwing an exception to protect the search pipeline.
+     */
+    private String readFromRedisSafe(String cacheKey) {
+        try {
+            return redisTemplate.opsForValue().get(cacheKey);
+        } catch (Exception e) {
+            log.warn("Failed to safely read from Redis for key {}. Reason: {}", cacheKey, e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Safely writes a JSON string to Redis.
+     * Swallows exceptions so cache failures do not break successful searches.
+     */
+    private void writeToRedisSafe(String cacheKey, String json) {
+        try {
+            redisTemplate.opsForValue().set(cacheKey, json, CACHE_TTL);
+        } catch (Exception e) {
+            log.warn("Failed to safely write to Redis for key {}. Reason: {}", cacheKey, e.getMessage());
+        }
     }
 }
