@@ -1,0 +1,46 @@
+# --- Target & Build Artifacts ---
+target/
+build/
+*.jar
+*.war
+*.ear
+*.zip
+*.tar.gz
+
+# --- Maven Specific ---
+.mvn/
+mvnw
+mvnw.cmd
+
+# --- Gradle Specific ---
+.gradle/
+gradlew
+gradlew.cmd
+/gradle/
+
+# --- IDE Configurations (IntelliJ, Eclipse, VS Code) ---
+.idea/
+*.iws
+*.iml
+*.ipr
+/out/
+.classpath
+.project
+.settings/
+.bin/
+.vscode/
+
+# --- Environment & Sensitive Data ---
+*.env
+*.local
+/src/main/resources/application-local.properties
+/src/main/resources/application-local.yml
+/src/main/resources/secrets.properties
+
+# --- Log Files ---
+*.log
+/logs/
+
+# --- OS Generated Files ---
+.DS_Store
+Thumbs.db
