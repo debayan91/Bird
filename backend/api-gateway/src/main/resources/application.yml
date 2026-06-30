@@ -1,10 +1,92 @@
+server:
+  port: 8080
+
 spring:
   application:
     name: api-gateway
+    
   cloud:
     gateway:
-      server:
-        webflux:
-          routes: []
-server:
-  port: 8080
+      httpclient:
+        connect-timeout: 3000
+        # High response timeout to accommodate long-lived Server-Sent Event (SSE) streams
+        response-timeout: 300s 
+        
+      # Global Redis Rate Limiter Default Configuration
+      # TODO: Implement tier-specific limits (Free/Pro/Enterprise) by subclassing RedisRateLimiter
+      # or dynamically resolving the rate limit based on the X-User-Roles header in the future.
+      redis-rate-limiter:
+        replenishRate: ${RATE_LIMIT_REPLENISH_RATE:10}
+        burstCapacity: ${RATE_LIMIT_BURST_CAPACITY:20}
+        requestedTokens: ${RATE_LIMIT_REQUESTED_TOKENS:1}
+        
+      routes:
+        # Auth Service Route
+        - id: auth-service
+          uri: ${SERVICES_AUTH_URL:http://localhost:8083}
+          predicates:
+            - Path=/api/v1/auth/**
+            
+        # Conversation Service Route (Protected & Rate Limited)
+        - id: conversation-service
+          uri: ${SERVICES_CONVERSATION_URL:http://localhost:8084}
+          predicates:
+            - Path=/api/v1/conversations/**
+          filters:
+            - name: RequestRateLimiter
+              args:
+                key-resolver: "#{@userKeyResolver}"
+            
+        # AI Service Placeholder Route (Protected & Rate Limited)
+        - id: ai-service
+          uri: ${SERVICES_AI_URL:http://localhost:8081}
+          predicates:
+            - Path=/internal/v1/ai/**
+          filters:
+            - name: RequestRateLimiter
+              args:
+                key-resolver: "#{@userKeyResolver}"
+            
+        # Search Service Placeholder Route (Protected & Rate Limited)
+        - id: search-service
+          uri: ${SERVICES_SEARCH_URL:http://localhost:8082}
+          predicates:
+            - Path=/internal/v1/search/**
+          filters:
+            - name: RequestRateLimiter
+              args:
+                key-resolver: "#{@userKeyResolver}"
+            
+  # Placeholder for Redis Configuration (Rate Limiting)
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+
+  # Placeholder for JWT Configuration
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${JWT_ISSUER_URI:http://localhost:8080/realms/bird}
+          jwk-set-uri: ${JWT_JWK_SET_URI:http://localhost:8080/realms/bird/protocol/openid-connect/certs}
+          # TODO: Uncomment and set if audience validation is required
+          # audiences: ${JWT_AUDIENCE:bird-client}
+
+app:
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      show-details: always
+      
+logging:
+  level:
+    org.springframework.cloud.gateway: INFO
+    dev.debayan.gateway: DEBUG
